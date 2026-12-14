@@ -1,0 +1,78 @@
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ipa.yml"
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build SupoClipSelfHost.ipa
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SupoClipSelfHost.xcodeproj \
+            -scheme SupoClipSelfHost \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="ios/build/Build/Products/Release-iphoneos/SupoClipSelfHost.app"
+          test -d "$APP"
+          rm -rf dist
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          zip -qry SupoClipSelfHost-unsigned.ipa Payload
+          shasum -a 256 SupoClipSelfHost-unsigned.ipa | tee SupoClipSelfHost-unsigned.ipa.sha256
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SupoClipSelfHost-unsigned-ipa
+          path: |
+            dist/SupoClipSelfHost-unsigned.ipa
+            dist/SupoClipSelfHost-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach IPA to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SupoClipSelfHost-unsigned.ipa
