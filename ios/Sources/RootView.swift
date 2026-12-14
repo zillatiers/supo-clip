@@ -68,7 +68,7 @@ struct RootView: View {
                         }
                     }
                 } else {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button { showingSettings = true } label: {
                             Image(systemName: "gearshape")
                         }
