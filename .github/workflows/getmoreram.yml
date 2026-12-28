@@ -32,11 +32,11 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -resolvePackageDependencies -project GetMoreRam.xcodeproj -scheme GetMoreRam
-      - name: Patch StosSign User-Agent override
+      - name: Patch StosSign auth headers and 2FA flow
         working-directory: getmoreram
-        continue-on-error: true
         run: |
-          python3 scripts/patch-stossign.py || echo "patch-stossign skipped"
+          set -euo pipefail
+          python3 scripts/patch-stossign.py
       - name: Archive (unsigned)
         working-directory: getmoreram
         run: |

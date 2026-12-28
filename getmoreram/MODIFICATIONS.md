@@ -25,9 +25,16 @@ Source base: `iamgasgass/getmoreram` @ `96be87a2619186e32780dd898e3cc20db7de28e7
   lowercase token, which is what the jkcoxson servers advertise.
 - **Defaults registered.** `registerDefaultPreferences()` (called from `GetMoreRamApp.init`)
   registers `AnisetteUseCustomClientInfo = true` and
-  `AnisetteCustomClientInfo = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"`.
+  `AnisetteCustomClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"`.
   Registered defaults never overwrite values the user already stored; a malformed stored
   override is repaired on use in `fetchClientInfo`.
+- **Identity migration.** `migrateClientIdentityIfNeeded()` (run once from
+  `registerDefaultPreferences`) bumps the revision key `AnisetteClientIdentityRevision`
+  to `2` and replaces any stored legacy 27.0 identity (`<Mac15,7> <Mac OS X;27.0;26A5378j> …`,
+  also matched by `26A5378j` / `;27.0;`) with the new default, re-enabling the custom
+  override. Apple answers `-22410` at GsService2 when the Xcode bundle headers travel with
+  the old 27.0 Client-Info. The cached `adi.pb` is left in place — it was proven to still
+  produce valid anisette headers with the new Client-Info.
 - **UTC date fix.** `extractAnisetteData` v3 previously formatted `date` with
   `TimeZone.current` plus a literal `Z`, skewing the timestamp by the UTC offset.
   It now uses UTC. `timeZone` has a `"GMT"` fallback.
@@ -55,8 +62,31 @@ Source base: `iamgasgass/getmoreram` @ `96be87a2619186e32780dd898e3cc20db7de28e7
 
 - Calls `AnisetteDataHelper.registerDefaultPreferences()` in `init()`.
 
-### Optional patch
+### StosSign patch (`scripts/patch-stossign.py`)
 
-- CI runs `scripts/patch-stossign.py` (best effort) so the existing **Custom User-Agent**
-  setting also applies to StosSign's GrandSlam and 2FA requests. When the override is
-  off, StosSign's stock User-Agents are unchanged.
+CI runs the script against the resolved `StosSign` SPM checkout (pinned `01dd7bc`) after
+`-resolvePackageDependencies` and before the archive. A missing anchor now fails the build
+(no `continue-on-error`), so an upstream drift cannot ship an unpatched login.
+
+- **GsService2 header fingerprint.** `sendAuthenticationRequest` sends the Xcode bundle
+  header set (`X-Apple-Client-App-Name: Xcode`, `X-Apple-I-Client-Bundle-Id:
+  com.apple.dt.Xcode`, `X-Xcode-Version: 27.0 (27A5218g)`, `X-Apple-App-Info:
+  com.apple.gs.xcode.auth`, `X-Apple-I-SRL-NO: C02000000000`) plus
+  `X-Mme-Client-Info: <MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`
+  and `User-Agent: akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0`. Apple's old AuthKit
+  fingerprint (StosSign stock) is answered with HTTP 200 / `ec -20970` ("Your account
+  information was entered incorrectly.") at `o: init`; this set returns `ec 0` with
+  `s/B/i/c/sp` (verified live against GsService2). HTTP status is checked before parsing.
+- **2FA headers.** `makeTwoFactorCodeRequest` reuses the same header set plus
+  `X-Apple-Identity-Token` (base64 `dsid:idmsToken`), `X-Apple-I-MD`, `X-Apple-I-MD-M`,
+  `X-Apple-I-MD-LU`, `X-Apple-I-MD-RINFO`, `X-Mme-Device-Id`, client time/locale/timezone.
+  Trusted-device send now checks HTTP status; the `security-code` header is set via
+  `setValue`; validate responses are parsed from `Status` or top level.
+- **SMS 2FA flow.** The legacy XML `/auth/verify/phone/put?mode=sms` flow is replaced with
+  the current JSON flow: `GET https://gsa.apple.com/auth` (read `trustedPhoneNumbers[0].id`)
+  → `PUT /auth/verify/phone` `{"phoneNumber":{"id":…},"mode":"sms"}` (HTTP 412 challenge
+  treated as an already-active code) → `POST /auth/verify/phone/securitycode`
+  `{"securityCode":{"code":…},"phoneNumber":{"id":…},"mode":"sms"}`; `-21669` maps to
+  `incorrectVerificationCode`.
+- **User-Agent override no longer applies to StosSign.** The v2 `AnisetteCustomUserAgent`
+  hook was removed — the GSA header set above is fixed and independent of Settings.

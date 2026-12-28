@@ -1,8 +1,12 @@
 # StosSign integration patch
 
-`StosSign` is consumed as a Swift Package Manager dependency, not stored in this repository. The script `scripts/patch-stossign.py` patches the resolved package checkout before compilation so the persisted GetMoreRam `AnisetteCustomUserAgent` setting is used for both GrandSlam login and the 2FA request. When disabled or empty, upstream defaults are retained.
+`StosSign` is consumed as a Swift Package Manager dependency, not stored in this repository. The script `scripts/patch-stossign.py` patches the resolved package checkout (`01dd7bc`) before compilation:
 
-After changing the StosSign dependency revision, inspect `Sources/StosSign_Auth/Authentication.swift` and update the expected anchors in the script if upstream has changed. Run after resolving packages and before compiling:
+- `sendAuthenticationRequest` sends the current Xcode-style GsService2 header set (Xcode bundle headers + `<MacBookPro17,1> <Mac OS X;27.2.1;26B131>` Client-Info + `akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0` User-Agent). Apple rejects the stock AuthKit fingerprint at `o: init` with `ec -20970`; this set returns `ec 0`. HTTP status is checked before plist parsing.
+- `makeTwoFactorCodeRequest` reuses that header set plus anisette headers and `X-Apple-Identity-Token`. The trusted-device send checks HTTP status, the `security-code` header is applied with `setValue`, and validate responses are parsed from `Status` or top level.
+- `requestSMSTwoFactorCode` is rewritten to Apple's current JSON flow: `GET /auth` → `PUT /auth/verify/phone` → `POST /auth/verify/phone/securitycode` (HTTP 412 challenge = already-active code, `-21669` = incorrect code).
+
+The script is idempotent (marker `getMoreRamGSAHeaders`) and exits non-zero if any anchor or output marker is missing, so CI fails instead of shipping an unpatched login. After changing the StosSign dependency revision, inspect `Sources/StosSign_Auth/Authentication.swift` and refresh the anchors in the script. Run after resolving packages and before compiling:
 
 ```sh
 xcodebuild -resolvePackageDependencies -project GetMoreRam.xcodeproj -scheme GetMoreRam

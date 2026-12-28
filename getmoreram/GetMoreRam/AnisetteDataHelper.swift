@@ -44,10 +44,14 @@ final class AnisetteDataHelper
     
     // MARK: - DEFAULTS
     
-    /// Mac identity with "Mac OS X;" casing. Apple's GSA edge answers 503 when
-    /// the Client-Info carries lowercase "macOS;", which is what the public
-    /// jkcoxson v3 servers advertise.
-    static let defaultClientInfoOverride = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    /// Current Mac identity with "Mac OS X;" casing. Apple's GSA edge answers
+    /// 503 when the Client-Info carries lowercase "macOS;" (what the public
+    /// jkcoxson v3 servers advertise), and GsService2 answers -22410 when the
+    /// Xcode bundle headers travel with the older 27.0 identity.
+    static let defaultClientInfoOverride = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    
+    /// Default shipped by the previous build; replaced once by the migration.
+    static let legacyClientInfoOverride = "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
     
     /// Built-in server list. The two jkcoxson hosts are first because they are
     /// the only public v3 servers that complete provisioning reliably; the
@@ -89,6 +93,26 @@ final class AnisetteDataHelper
             "AnisetteUseCustomClientInfo": true,
             "AnisetteCustomClientInfo": defaultClientInfoOverride
         ])
+        migrateClientIdentityIfNeeded()
+    }
+    
+    /// One-time identity bump from the 27.0 Client-Info stored by the previous
+    /// build, which Apple rejects alongside the Xcode headers (-22410).
+    static func migrateClientIdentityIfNeeded() {
+        let defaults = UserDefaults.standard
+        let revisionKey = "AnisetteClientIdentityRevision"
+        guard defaults.integer(forKey: revisionKey) < 2 else { return }
+        let stored = (defaults.string(forKey: "AnisetteCustomClientInfo") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLegacy = stored.isEmpty
+            || stored == legacyClientInfoOverride
+            || stored.contains("26A5378j")
+            || stored.contains(";27.0;")
+        if isLegacy {
+            defaults.set(defaultClientInfoOverride, forKey: "AnisetteCustomClientInfo")
+            defaults.set(true, forKey: "AnisetteUseCustomClientInfo")
+        }
+        defaults.set(2, forKey: revisionKey)
     }
     
     private var hasReprovisionedThisAttempt = false
