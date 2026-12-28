@@ -33,8 +33,7 @@ Source base: `iamgasgass/getmoreram` @ `96be87a2619186e32780dd898e3cc20db7de28e7
   to `2` and replaces any stored legacy 27.0 identity (`<Mac15,7> <Mac OS X;27.0;26A5378j> …`,
   also matched by `26A5378j` / `;27.0;`) with the new default, re-enabling the custom
   override. Apple answers `-22410` at GsService2 when the Xcode bundle headers travel with
-  the old 27.0 Client-Info. The cached `adi.pb` is left in place — it was proven to still
-  produce valid anisette headers with the new Client-Info.
+  the old 27.0 Client-Info. (v4 drops this cached `adi.pb` too — see the identity purge below.)
 - **UTC date fix.** `extractAnisetteData` v3 previously formatted `date` with
   `TimeZone.current` plus a literal `Z`, skewing the timestamp by the UTC offset.
   It now uses UTC. `timeZone` has a `"GMT"` fallback.
@@ -90,3 +89,47 @@ CI runs the script against the resolved `StosSign` SPM checkout (pinned `01dd7bc
   `incorrectVerificationCode`.
 - **User-Agent override no longer applies to StosSign.** The v2 `AnisetteCustomUserAgent`
   hook was removed — the GSA header set above is fixed and independent of Settings.
+
+## v4 — `-29004` "possible environment mismatch"
+
+Live probe (`probe_v4c.mjs`, 2026-12-28, fresh identities against `ani.iloader.app`
++ GsService2 `o:"init"`):
+
+| provisioning headers | init Client-Info | init result |
+|---|---|---|
+| plain `buildAppleRequest` (no Xcode headers/serial) | 27.2.1;26B131 | `-29004` environment mismatch |
+| plain `buildAppleRequest` (no Xcode headers/serial) | 26.2.2;25C56 | `-29004` environment mismatch |
+| Xcode headers + `X-Apple-I-SRL-NO: C02000000000` | 27.2.1;26B131 | `ec 0` (`B` present) |
+| Xcode headers + `X-Apple-I-SRL-NO: C02000000000` | 26.2.2;25C56 | `ec 0` (`B` present) |
+
+Apple stamps the anisette identity with the environment it was provisioned in.
+Identities minted from the plain lookup headers get refused at GsService2 `init`
+with `-29004`; Client-Info 27 vs 26 is irrelevant once the provisioning headers
+carry the Xcode set. (Matches isideload's `base_headers`.)
+
+### `GetMoreRam/AnisetteDataHelper.swift`
+
+- **`xcodeAppHeaders`** — the five Xcode bundle headers (`X-Apple-Client-App-Name:
+  Xcode`, `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode`, `X-Xcode-Version:
+  27.0 (27A5218g)`, `X-Apple-App-Info: com.apple.gs.xcode.auth`,
+  `X-Apple-I-SRL-NO: C02000000000`). `buildAppleRequest` now sets them on every
+  provisioning request (lookup GET, start/finish provisioning POST) and
+  `Accept: text/x-xml-plist`.
+- **Identity purge** — `migrateAnisetteIdentityIfNeeded()` runs once from
+  `registerDefaultPreferences()` on launch; key `AnisetteIdentityRevision` < 3
+  clears cached `adi.pb` + `identifier` in the keychain and sets it to 3. Any old
+  identity minted by earlier builds would keep failing with `-29004`; the next
+  sign-in provisions a fresh one with the Xcode headers.
+- **`rotateAnisetteIdentity()`** — clears `adi.pb`, `identifier`, the cached
+  client identity (`resetClientInfo()`) and the one-shot reprovision guard, so
+  the next `getAnisetteData()` runs a complete provisioning session.
+
+### `GetMoreRam/LoginViewModel.swift`
+
+- **`-29004` rotate-and-retry.** `authenticate()` loops up to
+  `maxAnisetteIdentityAttempts` (12). On `AppleAPIError.customError` with
+  `code == -29004` or a message containing `-29004` (or any error string that
+  does), it logs `Apple refused this anisette identity (-29004 environment
+  mismatch); provisioning a fresh one (n/12)`, calls `rotateAnisetteIdentity()`
+  and re-provisions + retries. Cancellation and every other error propagate as
+  before.

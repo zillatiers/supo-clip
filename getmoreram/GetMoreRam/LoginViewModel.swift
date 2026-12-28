@@ -76,41 +76,65 @@ class LoginViewModel: ObservableObject {
             isAuthenticationCancellationRequested = false
         }
 
-        do {
-            let anisetteData = try await AnisetteDataHelper.shared.getAnisetteData()
+        var lastIdentityError: Error?
+        for identityAttempt in 1...Self.maxAnisetteIdentityAttempts {
+            do {
+                let anisetteData = try await AnisetteDataHelper.shared.getAnisetteData()
 
-            let (account, session) = try await AppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisetteData) { [weak self] completionHandler in
-                guard let self else {
-                    completionHandler(nil)
-                    return
+                let (account, session) = try await AppleAPI.shared.authenticate(appleID: appleID, password: password, anisetteData: anisetteData) { [weak self] completionHandler in
+                    guard let self else {
+                        completionHandler(nil)
+                        return
+                    }
+
+                    self.prepareForVerification(using: completionHandler)
                 }
 
-                self.prepareForVerification(using: completionHandler)
+                guard !isAuthenticationCancellationRequested else {
+                    throw CancellationError()
+                }
+
+                logging(text: "Successfully signed in")
+
+                DataManager.shared.model.account = account
+                DataManager.shared.model.session = session
+                Keychain.shared.appleIDEmailAddress = appleID
+                Keychain.shared.appleIDPassword = password
+
+                let teams = try await fetchTeams(for: account, session: session)
+                logging(text: "Successfully fetched teams")
+                availableTeams = teams
+
+                return true
+            } catch {
+                if isAuthenticationCancellationRequested || error is CancellationError {
+                    throw CancellationError()
+                }
+                if identityAttempt < Self.maxAnisetteIdentityAttempts, Self.isAnisetteEnvironmentMismatch(error) {
+                    logging(text: "Apple refused this anisette identity (-29004 environment mismatch); provisioning a fresh one (\(identityAttempt + 1)/\(Self.maxAnisetteIdentityAttempts))")
+                    lastIdentityError = error
+                    AnisetteDataHelper.shared.rotateAnisetteIdentity()
+                    continue
+                }
+                print(error)
+                throw error
             }
-
-            guard !isAuthenticationCancellationRequested else {
-                throw CancellationError()
-            }
-
-            logging(text: "Successfully signed in")
-
-            DataManager.shared.model.account = account
-            DataManager.shared.model.session = session
-            Keychain.shared.appleIDEmailAddress = appleID
-            Keychain.shared.appleIDPassword = password
-
-            let teams = try await fetchTeams(for: account, session: session)
-            logging(text: "Successfully fetched teams")
-            availableTeams = teams
-
-            return true
-        } catch {
-            if isAuthenticationCancellationRequested {
-                throw CancellationError()
-            }
-            print(error)
-            throw error
         }
+        throw lastIdentityError ?? AppleAPIError.unknown
+    }
+
+    /// GsService2 answers -29004 ("This action could not be completed due to
+    /// possible environment mismatch.") when Apple refuses the anisette identity.
+    /// The fix every current sideloader uses is a fresh identity, not a retry
+    /// with the same one.
+    private static let maxAnisetteIdentityAttempts = 12
+
+    private static func isAnisetteEnvironmentMismatch(_ error: Error) -> Bool {
+        if let apiError = error as? AppleAPIError,
+           case .customError(let code, let message) = apiError {
+            return code == -29004 || message.contains("-29004")
+        }
+        return "\(error)".contains("-29004")
     }
 
     private func prepareForVerification(using handler: @escaping (String?) -> Void) {

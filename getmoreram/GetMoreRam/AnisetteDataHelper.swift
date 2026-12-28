@@ -94,6 +94,7 @@ final class AnisetteDataHelper
             "AnisetteCustomClientInfo": defaultClientInfoOverride
         ])
         migrateClientIdentityIfNeeded()
+        migrateAnisetteIdentityIfNeeded()
     }
     
     /// One-time identity bump from the 27.0 Client-Info stored by the previous
@@ -115,6 +116,25 @@ final class AnisetteDataHelper
         defaults.set(2, forKey: revisionKey)
     }
     
+    /// One-time identity purge. Every adi.pb cached before this build was minted
+    /// from the plain provisioning headers (no Xcode app headers, no serial), and
+    /// Apple now refuses those identities at GsService2 init with -29004
+    /// ("possible environment mismatch"). Dropping identifier + adi.pb forces a
+    /// fresh provisioning session on the next sign-in, which now carries the
+    /// Xcode header set (verified live: identities provisioned with it return
+    /// ec=0 at init, the plain ones return -29004).
+    static func migrateAnisetteIdentityIfNeeded() {
+        let defaults = UserDefaults.standard
+        let revisionKey = "AnisetteIdentityRevision"
+        guard defaults.integer(forKey: revisionKey) < 3 else { return }
+        if Keychain.shared.adiPb != nil || Keychain.shared.identifier != nil {
+            Keychain.shared.adiPb = nil
+            Keychain.shared.identifier = nil
+            print("Cleared cached Anisette identity minted without the Xcode headers")
+        }
+        defaults.set(3, forKey: revisionKey)
+    }
+    
     private var hasReprovisionedThisAttempt = false
     
     func resetClientInfo() {
@@ -122,6 +142,16 @@ final class AnisetteDataHelper
         userAgent = nil
         mdLu = nil
         deviceId = nil
+    }
+    
+    /// Drops the cached identity so the next getAnisetteData() call runs a full
+    /// provisioning session (new identifier, mdLu, device id and adi.pb).
+    func rotateAnisetteIdentity() {
+        Keychain.shared.adiPb = nil
+        Keychain.shared.identifier = nil
+        resetClientInfo()
+        hasReprovisionedThisAttempt = false
+        self.printOut("Cleared cached Anisette identity; a fresh one will be provisioned")
     }
     
     func getAnisetteData(refresh: Bool = false) async throws -> AnisetteData
@@ -626,15 +656,31 @@ final class AnisetteDataHelper
         return components.url ?? url
     }
     
+    /// Apple stamps each anisette identity with the environment it was provisioned
+    /// in. Identities minted from the plain lookup headers (no Xcode app headers,
+    /// no serial) get refused at GsService2 init with -29004 "possible environment
+    /// mismatch", so the provisioning requests carry the same header set as the
+    /// Apple ID login.
+    static let xcodeAppHeaders: [(String, String)] = [
+        ("X-Apple-Client-App-Name", "Xcode"),
+        ("X-Apple-I-Client-Bundle-Id", "com.apple.dt.Xcode"),
+        ("X-Xcode-Version", "27.0 (27A5218g)"),
+        ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+        ("X-Apple-I-SRL-NO", "C02000000000")
+    ]
+
     func buildAppleRequest(url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue(self.clientInfo ?? "", forHTTPHeaderField: "X-Mme-Client-Info")
         request.setValue(self.userAgent ?? "", forHTTPHeaderField: "User-Agent")
         request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
-        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
 
         request.setValue(self.mdLu ?? "", forHTTPHeaderField: "X-Apple-I-MD-LU")
         request.setValue(self.deviceId ?? "", forHTTPHeaderField: "X-Mme-Device-Id")
+        for (field, value) in AnisetteDataHelper.xcodeAppHeaders {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
 
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
