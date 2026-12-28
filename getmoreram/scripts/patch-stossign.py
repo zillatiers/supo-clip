@@ -25,6 +25,8 @@ if not files:
 
 for path in files:
     text = path.read_text()
+    # Xcode's SourcePackages checkout files are read-only; make this one writable.
+    path.chmod(0o644)
     if 'getMoreRamConfiguredUserAgent' not in text:
         anchor = '    public static func sendAuthenticationRequest(\n'
         helper = '''    /// GetMoreRam: read the same persisted Anisette User-Agent override used by Settings.\n    /// Empty/disabled overrides preserve the upstream StosSign default.\n    private static func getMoreRamConfiguredUserAgent(fallback: String) -> String {\n        let defaults = UserDefaults.standard\n        guard defaults.bool(forKey: "AnisetteUseCustomUserAgent"),\n              let value = defaults.string(forKey: "AnisetteCustomUserAgent")?.trimmingCharacters(in: .whitespacesAndNewlines),\n              !value.isEmpty else { return fallback }\n        return value\n    }\n\n'''
