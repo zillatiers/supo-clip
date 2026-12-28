@@ -1,0 +1,77 @@
+name: GetMoreRam IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "getmoreram/GetMoreRam/**"
+      - "getmoreram/GetMoreRam.xcodeproj/**"
+      - "getmoreram/scripts/**"
+      - ".github/workflows/getmoreram.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build GetMoreRam.ipa
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      scheme: GetMoreRam
+      archive_path: archive
+    steps:
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.4'
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Resolve Swift packages
+        working-directory: getmoreram
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies -project GetMoreRam.xcodeproj -scheme GetMoreRam
+      - name: Patch StosSign User-Agent override
+        working-directory: getmoreram
+        continue-on-error: true
+        run: |
+          python3 scripts/patch-stossign.py || echo "patch-stossign skipped (checkout not found)"
+      - name: Archive (unsigned)
+        working-directory: getmoreram
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project GetMoreRam.xcodeproj \
+            -scheme "$scheme" \
+            -sdk iphoneos -arch arm64 -configuration Release \
+            -archivePath "$archive_path" \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+      - name: Fakesign and package IPA
+        working-directory: getmoreram
+        run: |
+          set -euo pipefail
+          brew install ldid
+          ls -la "$archive_path.xcarchive/Products/Applications"
+          APP="$archive_path.xcarchive/Products/Applications/$scheme.app"
+          test -d "$APP"
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -type d -name '*.framework' -exec ldid -S {} \;
+          fi
+          ldid -S "$APP"
+          rm -rf dist
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          zip -qry "$scheme.ipa" Payload -x "._*" -x ".DS_Store" -x "__MACOSX"
+          ls -la
+          shasum -a 256 "$scheme.ipa" | tee "$scheme.ipa.sha256"
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GetMoreRam.ipa
+          path: |
+            getmoreram/dist/GetMoreRam.ipa
+            getmoreram/dist/GetMoreRam.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
