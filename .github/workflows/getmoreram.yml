@@ -1,5 +1,4 @@
 name: GetMoreRam IPA
-# macOS runner queue: re-trigger v3 build
 
 on:
   push:
@@ -17,7 +16,7 @@ permissions:
 jobs:
   build:
     name: Build GetMoreRam.ipa
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       scheme: GetMoreRam
